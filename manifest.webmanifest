@@ -1,0 +1,22 @@
+{
+  "id": "./",
+  "name": "COP30 – GeoDataManager",
+  "short_name": "COP30",
+  "description": "Copernicus GLO-30 and DEMNAS terrain, tesseroid terrain correction and XGM2019e gravity functionals at a GPS or map point. Works offline.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#0b6e4f",
+  "categories": ["utilities", "navigation", "science"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
