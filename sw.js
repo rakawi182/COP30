@@ -1,102 +1,102 @@
-/* COP30 service worker.
+/* COP30 service worker (v2) — berbasis template PWA, prefix cache: cop30-
  *
- * - index.html (the app, about 17 MB with its embedded data) is served from the cache at once,
- *   then checked against the network in the background (stale-while-revalidate). When a new copy
- *   has been stored, open pages are told so they can offer a reload.
- * - Icons, manifest and the JSZip script are cached at install and served cache-first.
- * - Bump VERSION when this file or any cached asset other than index.html changes.
+ * - index.html (~17 MB) dilayani dari cache seketika. Pengecekan versi di latar belakang memakai
+ *   permintaan BERSYARAT (If-None-Match / If-Modified-Since): bila tidak berubah, server menjawab 304
+ *   tanpa isi, jadi tidak ada unduhan ulang 17 MB.
+ * - Ikon/manifest bersifat opsional saat instalasi: satu berkas hilang tidak lagi menggagalkan instalasi.
+ * - activate hanya menghapus cache berawalan PREFIX milik sendiri.
+ * - Naikkan VERSION_NUM bila sw.js atau berkas selain index.html berubah.
  */
 'use strict';
 
-const VERSION = '1.0.0';
+/* ===== KONFIGURASI ===== */
 const PREFIX = 'cop30-';
-const CACHE = PREFIX + VERSION;
-const SCOPE = self.registration.scope;                 // ends with "/", e.g. https://user.github.io/COP30/
-const PAGE = new URL('index.html', SCOPE).href;
-const JSZIP = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+const VERSION_NUM = 2;
+const PAGE = new URL('index.html', self.registration.scope).href;
 const ASSETS = [
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/icon-maskable-512.png',
   'icons/apple-touch-icon.png',
-  'icons/favicon.svg',
-].map(p => new URL(p, SCOPE).href);
+  'icons/favicon.svg'
+].map(p => new URL(p, self.registration.scope).href);
+const EXTRA_HOSTS = ['cdnjs.cloudflare.com'];   // JSZip
+/* ===== AKHIR KONFIGURASI ===== */
+
+const CACHE = PREFIX + 'v' + VERSION_NUM;
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.add(new Request(PAGE, { cache: 'reload' }));      // install fails if the app cannot be fetched
-    await cache.addAll(ASSETS);
-    try { await cache.add(new Request(JSZIP, { mode: 'cors', credentials: 'omit' })); } catch (_) { /* optional */ }
+    await cache.add(new Request(PAGE, { cache: 'reload' }));          // wajib
+    await Promise.all(ASSETS.map(u => cache.add(new Request(u, { cache: 'reload' })).catch(() => {})));
+    try {
+      await cache.add(new Request('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', { mode: 'no-cors' }));
+    } catch (_) { /* opsional */ }
     await self.skipWaiting();
   })());
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    for (const name of await caches.keys()) {
-      if (name.startsWith(PREFIX) && name !== CACHE) await caches.delete(name);
-    }
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith(PREFIX) && k !== CACHE).map(k => caches.delete(k)));
     await self.clients.claim();
   })());
 });
+
+async function revalidate(cache, cached) {
+  if (!cached) return;
+  const etag = cached.headers.get('etag');
+  const lm = cached.headers.get('last-modified');
+  if (!etag && !lm) return;                       // tanpa validator: jangan mengunduh 17 MB tiap buka
+  const headers = new Headers();
+  if (etag) headers.set('If-None-Match', etag); else headers.set('If-Modified-Since', lm);
+  const res = await fetch(PAGE, { headers, cache: 'no-store' });
+  if (res.status === 304 || !res.ok) return;     // tidak berubah → tidak ada unduhan isi
+  await cache.put(PAGE, res);
+  for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage({ type: 'updated' });
+}
+
+async function appPage(event) {
+  const cache = await caches.open(CACHE);
+  const cached = await cache.match(PAGE);
+  if (cached) {
+    event.waitUntil(revalidate(cache, cached).catch(() => {}));
+    return cached;
+  }
+  try {
+    const res = await fetch(PAGE);
+    if (res.ok) event.waitUntil(cache.put(PAGE, res.clone()).catch(() => {}));
+    return res;
+  } catch (_) {
+    return new Response('Offline, dan aplikasi belum tersimpan. Buka sekali saat online.',
+      { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+}
 
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin === self.location.origin) {
-    if (req.mode === 'navigate' || url.href === PAGE) {
-      event.respondWith(appPage(event));
-    } else {
-      event.respondWith(cacheFirst(req));
-    }
-  } else if (url.href === JSZIP) {
-    event.respondWith(cacheFirst(new Request(JSZIP, { mode: 'cors', credentials: 'omit' })));
+  const same = url.origin === self.location.origin;
+  if (!same && !EXTRA_HOSTS.includes(url.hostname)) return;
+
+  if (same && (req.mode === 'navigate' || url.href === PAGE || url.pathname.endsWith('/'))) {
+    event.respondWith(appPage(event));
+    return;
   }
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);       // hanya cache milik sendiri
+    const hit = await cache.match(req);
+    if (hit) return hit;
+    try {
+      const res = await fetch(req);
+      if (res.ok || res.type === 'opaque') event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
+      return res;
+    } catch (_) {
+      return Response.error();
+    }
+  })());
 });
-
-async function appPage(event) {
-  const cache = await caches.open(CACHE);
-  const cached = await cache.match(PAGE);
-  const refresh = fetch(PAGE, { cache: 'no-cache' }).then(async res => {
-    if (!res || !res.ok) return res;
-    if (!sameVersion(cached, res)) {
-      await cache.put(PAGE, res.clone());
-      if (cached) await tellPages();
-    }
-    return res;
-  }).catch(() => null);
-  if (cached) {
-    event.waitUntil(refresh);
-    return cached;
-  }
-  return (await refresh) || new Response('Offline, and the app has not been stored yet. Open it once while online.',
-    { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-}
-
-function sameVersion(a, b) {
-  if (!a) return false;
-  const ea = a.headers.get('etag'), eb = b.headers.get('etag');
-  if (ea && eb) return ea === eb;
-  const la = a.headers.get('last-modified'), lb = b.headers.get('last-modified');
-  return !!(la && lb && la === lb);
-}
-
-async function tellPages() {
-  for (const client of await self.clients.matchAll({ type: 'window' })) client.postMessage({ type: 'updated' });
-}
-
-async function cacheFirst(req) {
-  const cache = await caches.open(CACHE);
-  const hit = await cache.match(req);
-  if (hit) return hit;
-  try {
-    const res = await fetch(req);
-    if (res && res.ok && (res.type === 'basic' || res.type === 'cors')) await cache.put(req, res.clone());
-    return res;
-  } catch (err) {
-    return Response.error();
-  }
-}
